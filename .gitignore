@@ -1,0 +1,21 @@
+# Personal credentials & secrets (never commit!)
+**/secrets.h
+secrets.h
+
+# Helper scripts & legacy prototypes containing personal tokens/passwords
+get_spotify_token.py
+test_spotify.py
+Spotify_Display/
+KeychainBuddy/
+cart_review.txt
+switch_link.txt
+Keychain_Buddy_3D_Models.zip
+
+# Build & OS artifacts
+build/
+*.bin
+*.elf
+*.map
+.vscode/
+.DS_Store
+Thumbs.db
