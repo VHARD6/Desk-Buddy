@@ -19,3 +19,6 @@
 #define WIFI_PASS_1 "YOUR_WIFI_PASSWORD"
 #define WIFI_SSID_2 "YOUR_HOTSPOT_SSID"
 #define WIFI_PASS_2 "YOUR_HOTSPOT_PASSWORD"
+
+// 56x56 Owner QR Code placeholder (392 bytes)
+static const unsigned char owner_qr_xbm[392] PROGMEM = { 0 };

@@ -148,7 +148,13 @@ const int AUTO_DIM_OPTS[] = { 0, 30, 60 };
 int g_autoDimIdx = 0;
 
 uint32_t g_lastActivityMs = 0;
+uint32_t g_appEnterMs = 0;
 bool g_screenSleeping = false;
+
+void switchApp(int next) {
+    g_currentApp = (AppId)next;
+    g_appEnterMs = millis();
+}
 
 void wakeScreen() {
     g_lastActivityMs = millis();
@@ -850,49 +856,62 @@ void drawMenuIcon(int appIdx, int x, int y, uint8_t color) {
     u8g2.setDrawColor(1);
 }
 
+float g_menuScrollIdx = 1.0f;
+
 void drawMainMenu() {
+    uint32_t now = millis();
     u8g2.clearBuffer();
-    u8g2.setFont(u8g2_font_6x10_tf);
-    u8g2.drawStr(4, 9, "MENU");
+
+    // Minimalist bespoke header
+    u8g2.setFont(u8g2_font_5x7_tf);
+    u8g2.drawStr(4, 8, "DESK BUDDY");
 
     u8g2.setFont(u8g2_font_4x6_tf);
     if (!g_wifiEnabled) {
-        u8g2.drawStr(94, 8, "ECO");
+        u8g2.drawStr(108, 8, "ECO");
     } else if (g_spotify.isConnected) {
-        u8g2.drawDisc(104, 6, 2);
-        u8g2.drawStr(109, 8, "NET");
+        u8g2.drawDisc(105, 5, 2);
+        u8g2.drawStr(110, 8, "NET");
     } else {
-        u8g2.drawStr(100, 8, "OFFL");
+        u8g2.drawStr(104, 8, "OFFL");
     }
-    u8g2.drawHLine(0, 12, 128);
+    u8g2.drawHLine(0, 11, 128);
 
-    int startIdx = g_selectedMenuIndex - 1;
-    if (startIdx < 1) startIdx = 1;
-    if (startIdx > TOTAL_MENU_ITEMS - 2) startIdx = TOTAL_MENU_ITEMS - 2;
+    // Smoothly lerp scroll index
+    int targetStart = g_selectedMenuIndex - 1;
+    if (targetStart < 1) targetStart = 1;
+    if (targetStart > TOTAL_MENU_ITEMS - 2) targetStart = TOTAL_MENU_ITEMS - 2;
+    g_menuScrollIdx += ((float)targetStart - g_menuScrollIdx) * 0.35f;
 
-    int y = 26;
-    for (int i = startIdx; i <= startIdx + 2; i++) {
-        if (i < 1 || i > TOTAL_MENU_ITEMS) continue;
+    u8g2.setClipWindow(0, 13, 121, 63);
+    for (int i = 1; i <= TOTAL_MENU_ITEMS; i++) {
+        float relY = (float)(i - g_menuScrollIdx) * 16.0f;
+        int y = 26 + (int)roundf(relY);
+        if (y < 6 || y > 74) continue;
+
         bool isSelected = (i == g_selectedMenuIndex);
-
         if (isSelected) {
-            u8g2.drawRBox(3, y - 10, 116, 14, 3);
+            u8g2.drawRBox(3, y - 10, 115, 14, 4);
             drawMenuIcon(i, 9, y, 0);
             u8g2.setDrawColor(0);
             u8g2.setFont(u8g2_font_6x12_tf);
             u8g2.drawStr(23, y + 1, MENU_NAMES[i]);
+            // Subtle animated chevron on right of selected pill
+            int chevOff = ((now / 320) % 2 == 0) ? 0 : 1;
+            u8g2.drawStr(108 + chevOff, y + 1, ">");
             u8g2.setDrawColor(1);
         } else {
             drawMenuIcon(i, 9, y, 1);
             u8g2.setFont(u8g2_font_6x10_tf);
             u8g2.drawStr(23, y, MENU_NAMES[i]);
         }
-        y += 16;
     }
+    u8g2.setMaxClipWindow();
 
+    // Minimalist dot-track scrollbar
     u8g2.drawVLine(124, 16, 44);
     int thumbY = 16 + ((g_selectedMenuIndex - 1) * 36) / (TOTAL_MENU_ITEMS - 1);
-    u8g2.drawBox(123, thumbY, 3, 8);
+    u8g2.drawRBox(123, thumbY, 3, 8, 1);
 }
 
 // ======================================================================================
@@ -915,12 +934,12 @@ bool isNightTime() {
     return false;
 }
 
-void drawSparkleEye(int cx, int cy) {
-    // 4-point diamond star eye
-    u8g2.drawTriangle(cx, cy - 13, cx - 4, cy, cx + 4, cy);
-    u8g2.drawTriangle(cx, cy + 13, cx - 4, cy, cx + 4, cy);
-    u8g2.drawTriangle(cx - 13, cy, cx, cy - 4, cx, cy + 4);
-    u8g2.drawTriangle(cx + 13, cy, cx, cy - 4, cx, cy + 4);
+int g_happyCycle = 0; // Cycles through 4 adorable faces on single-tap
+
+void drawHeartEye(int cx, int cy, int s) {
+    u8g2.drawDisc(cx - s / 2, cy - s / 3, s / 2);
+    u8g2.drawDisc(cx + s / 2, cy - s / 3, s / 2);
+    u8g2.drawTriangle(cx - s - 1, cy - 1, cx + s + 1, cy - 1, cx, cy + s + 1);
 }
 
 void drawBuddyApp() {
@@ -952,18 +971,53 @@ void drawBuddyApp() {
     }
 
     u8g2.clearBuffer();
+    int bob = (faceMood == 0) ? (int)roundf(sinf((float)now / 1400.0f) * 1.2f) : (int)roundf(sinf((float)now / 180.0f) * 1.5f);
     int cx = 64 + (int)eyeLookX;
-    int cy = 32 + (int)eyeLookY;
+    int cy = 32 + (int)eyeLookY + bob;
     int leftX = cx - EYE_SPACING / 2;
     int rightX = cx + EYE_SPACING / 2;
 
     if (faceMood == 1) {
-        // Unique Sparkle eyes + tiny cat mouth ":3"
-        drawSparkleEye(leftX, cy - 2);
-        drawSparkleEye(rightX, cy - 2);
-        u8g2.drawCircle(cx - 3, cy + 15, 3, U8G2_DRAW_LOWER_LEFT | U8G2_DRAW_LOWER_RIGHT);
-        u8g2.drawCircle(cx + 3, cy + 15, 3, U8G2_DRAW_LOWER_LEFT | U8G2_DRAW_LOWER_RIGHT);
+        // Adorable Happy ^ ^ + Blushing Cheeks + :3 smile
+        for (int t = 0; t < 3; t++) {
+            u8g2.drawCircle(leftX, cy + 4 + t, 12, U8G2_DRAW_UPPER_LEFT | U8G2_DRAW_UPPER_RIGHT);
+            u8g2.drawCircle(rightX, cy + 4 + t, 12, U8G2_DRAW_UPPER_LEFT | U8G2_DRAW_UPPER_RIGHT);
+        }
+        // Blush lines
+        u8g2.drawLine(leftX - 14, cy + 10, leftX - 10, cy + 7);
+        u8g2.drawLine(leftX - 9,  cy + 10, leftX - 5,  cy + 7);
+        u8g2.drawLine(rightX + 5, cy + 10, rightX + 9, cy + 7);
+        u8g2.drawLine(rightX + 10, cy + 10, rightX + 14, cy + 7);
+        // Tiny :3 mouth
+        u8g2.drawCircle(cx - 3, cy + 13, 3, U8G2_DRAW_LOWER_LEFT | U8G2_DRAW_LOWER_RIGHT);
+        u8g2.drawCircle(cx + 3, cy + 13, 3, U8G2_DRAW_LOWER_LEFT | U8G2_DRAW_LOWER_RIGHT);
     } else if (faceMood == 2) {
+        // Pulsing Heart Eyes
+        int hs = ((now / 220) % 2 == 0) ? 9 : 10;
+        drawHeartEye(leftX, cy - 2, hs);
+        drawHeartEye(rightX, cy - 2, hs);
+        u8g2.drawCircle(cx, cy + 14, 4, U8G2_DRAW_LOWER_LEFT | U8G2_DRAW_LOWER_RIGHT);
+    } else if (faceMood == 3) {
+        // Cute Wink ;)
+        u8g2.drawRBox(leftX - 12, cy - 14, 24, 28, 8);
+        u8g2.setDrawColor(0);
+        u8g2.drawDisc(leftX - 4, cy - 6, 3); // Specular eye shine
+        u8g2.setDrawColor(1);
+        for (int t = 0; t < 3; t++) {
+            u8g2.drawCircle(rightX, cy + 4 + t, 11, U8G2_DRAW_UPPER_LEFT | U8G2_DRAW_UPPER_RIGHT);
+        }
+        u8g2.drawCircle(cx, cy + 14, 5, U8G2_DRAW_LOWER_LEFT | U8G2_DRAW_LOWER_RIGHT);
+    } else if (faceMood == 4) {
+        // Cozy / Shy > <
+        for (int t = -1; t <= 1; t++) {
+            u8g2.drawLine(leftX - 10, cy - 8 + t, leftX + 6, cy + t);
+            u8g2.drawLine(leftX - 10, cy + 8 + t, leftX + 6, cy + t);
+            u8g2.drawLine(rightX + 10, cy - 8 + t, rightX - 6, cy + t);
+            u8g2.drawLine(rightX + 10, cy + 8 + t, rightX - 6, cy + t);
+        }
+        u8g2.drawCircle(cx - 3, cy + 14, 3, U8G2_DRAW_LOWER_LEFT | U8G2_DRAW_LOWER_RIGHT);
+        u8g2.drawCircle(cx + 3, cy + 14, 3, U8G2_DRAW_LOWER_LEFT | U8G2_DRAW_LOWER_RIGHT);
+    } else if (faceMood == 5) {
         // Cyber-Glitch Visor Bars (animated scanlines)
         int shift = ((now / 70) % 2 == 0) ? 2 : -2;
         for (int s = -12; s <= 12; s += 4) {
@@ -998,64 +1052,172 @@ void drawBuddyApp() {
 int g_deskMarquee = 0;
 uint32_t g_deskLastMarquee = 0;
 
+void drawMiniWeatherIcon(int wc, bool isDay, int cx, int cy, uint32_t now) {
+    if (wc == 0) {
+        if (isDay) {
+            u8g2.drawDisc(cx, cy, 3);
+            float a0 = (float)now / 1500.0f;
+            for (int i = 0; i < 6; i++) {
+                float a = a0 + i * 1.0472f;
+                u8g2.drawLine(cx + (int)roundf(cosf(a) * 5), cy + (int)roundf(sinf(a) * 5),
+                              cx + (int)roundf(cosf(a) * 7), cy + (int)roundf(sinf(a) * 7));
+            }
+        } else {
+            u8g2.drawDisc(cx, cy, 4);
+            u8g2.setDrawColor(0);
+            u8g2.drawDisc(cx + 2, cy - 2, 4);
+            u8g2.setDrawColor(1);
+        }
+        return;
+    }
+    // Cloud base
+    u8g2.drawDisc(cx - 3, cy, 3);
+    u8g2.drawDisc(cx + 1, cy - 2, 3);
+    u8g2.drawDisc(cx + 4, cy, 2);
+    u8g2.drawBox(cx - 3, cy, 8, 3);
+    if (wc >= 50 && wc <= 84) {
+        int ph = (now / 160) % 3;
+        u8g2.drawPixel(cx - 2, cy + 4 + ph);
+        u8g2.drawPixel(cx + 2, cy + 4 + ((ph + 1) % 3));
+    } else if (wc >= 95 && ((now / 200) % 2 == 0)) {
+        u8g2.drawLine(cx + 1, cy + 3, cx - 1, cy + 6);
+    }
+}
+
 void drawDeskApp() {
     uint32_t now = millis();
     u8g2.clearBuffer();
 
+    // --- TOP LEFT: Live Clock + Blinking Colon + Seconds Sweep ---
     struct tm timeinfo;
     if (getLocalTime(&timeinfo, 5)) {
         char timeStr[10];
+        int hr = timeinfo.tm_hour;
         if (g_use12Hour) {
-            int h = timeinfo.tm_hour % 12; if (h == 0) h = 12;
-            snprintf(timeStr, sizeof(timeStr), "%2d:%02d", h, timeinfo.tm_min);
-        } else {
-            strftime(timeStr, sizeof(timeStr), "%H:%M", &timeinfo);
+            hr = hr % 12; if (hr == 0) hr = 12;
         }
+        bool colonOn = ((now / 500) % 2 == 0);
+        snprintf(timeStr, sizeof(timeStr), colonOn ? "%02d:%02d" : "%02d %02d", hr, timeinfo.tm_min);
         u8g2.setFont(u8g2_font_logisoso20_tf);
-        u8g2.drawStr(4, 24, timeStr);
+        u8g2.drawStr(3, 21, timeStr);
 
-        char secStr[8], dateStr[16];
-        if (g_use12Hour) {
-            snprintf(secStr, sizeof(secStr), ":%02d %s", timeinfo.tm_sec, timeinfo.tm_hour >= 12 ? "PM" : "AM");
-        } else {
-            strftime(secStr, sizeof(secStr), ":%S", &timeinfo);
-        }
+        // Smooth seconds sweep bar under the clock
+        int secW = 2 + (timeinfo.tm_sec * 64) / 59;
+        u8g2.drawHLine(3, 24, 66);
+        u8g2.drawBox(3, 23, secW, 2);
+
+        char dateStr[18];
         strftime(dateStr, sizeof(dateStr), "%a %d %b", &timeinfo);
-
-        u8g2.setFont(u8g2_font_6x10_tf);
-        u8g2.drawStr(74, 14, secStr);
-        u8g2.drawStr(74, 25, dateStr);
-    } else {
-        u8g2.setFont(u8g2_font_6x10_tf);
-        u8g2.drawStr(4, 18, "Syncing Clock...");
-    }
-
-    u8g2.drawHLine(0, 31, 128);
-
-    u8g2.setFont(u8g2_font_4x6_tf);
-    u8g2.drawStr(4, 40, g_spotify.isPlaying ? "PLAYING" : "PAUSED");
-    if (g_spotify.isConnected) u8g2.drawDisc(122, 37, 2);
-
-    u8g2.setFont(u8g2_font_6x10_tf);
-    int tw = u8g2.getStrWidth(g_spotify.trackName);
-    if (tw <= 122) {
-        u8g2.drawStr(3, 52, g_spotify.trackName);
-    } else {
-        if (now - g_deskLastMarquee >= 40) {
-            g_deskMarquee++;
-            if (g_deskMarquee > tw + 20) g_deskMarquee = -6;
-            g_deskLastMarquee = now;
+        if (g_use12Hour) {
+            strcat(dateStr, timeinfo.tm_hour >= 12 ? " PM" : " AM");
         }
-        u8g2.drawStr(3 - g_deskMarquee, 52, g_spotify.trackName);
+        u8g2.setFont(u8g2_font_4x6_tf);
+        u8g2.drawStr(4, 31, dateStr);
+    } else {
+        u8g2.setFont(u8g2_font_6x10_tf);
+        u8g2.drawStr(4, 18, "Syncing...");
     }
 
-    uint32_t prog = g_spotify.progressMs;
-    if (g_spotify.isPlaying && g_spotify.lastUpdateMs > 0) prog += (now - g_spotify.lastUpdateMs);
-    u8g2.drawRFrame(3, 58, 122, 4, 1);
+    // --- TOP RIGHT: Mini Weather Card ---
+    u8g2.drawVLine(78, 2, 29);
+    if (g_weather.fetched) {
+        drawMiniWeatherIcon(g_weather.wmoCode, g_weather.isDay, 90, 11, now);
+        char tStr[8];
+        snprintf(tStr, sizeof(tStr), "%d", (int)roundf(g_weather.tempC));
+        u8g2.setFont(u8g2_font_6x10_tf);
+        u8g2.drawStr(102, 15, tStr);
+        int tw = u8g2.getStrWidth(tStr);
+        u8g2.drawCircle(104 + tw, 8, 1);
+        u8g2.setFont(u8g2_font_4x6_tf);
+        u8g2.drawStr(107 + tw, 13, "C");
+
+        char locShort[12];
+        strncpy(locShort, g_weather.locName, 10);
+        locShort[10] = '\0';
+        u8g2.drawStr(83, 30, locShort);
+    } else {
+        u8g2.setFont(u8g2_font_4x6_tf);
+        u8g2.drawStr(86, 13, g_spotify.isConnected ? "NET OK" : "OFFLINE");
+        u8g2.drawStr(86, 24, "WEATHER..");
+    }
+
+    u8g2.drawHLine(0, 33, 128);
+
+    // --- BOTTOM HALF: Spinning Vinyl Spotify Player (or Idle Desk Buddy) ---
     if (g_spotify.durationMs > 0) {
+        // Spinning Vinyl Disc on left
+        int vx = 13, vy = 48;
+        u8g2.drawCircle(vx, vy, 10);
+        u8g2.drawCircle(vx, vy, 7);
+        u8g2.drawDisc(vx, vy, 2);
+        u8g2.setDrawColor(0); u8g2.drawPixel(vx, vy); u8g2.setDrawColor(1);
+        if (g_spotify.isPlaying) {
+            float ang = (float)now / 260.0f;
+            u8g2.drawLine(vx + (int)roundf(cosf(ang) * 4), vy + (int)roundf(sinf(ang) * 4),
+                          vx + (int)roundf(cosf(ang) * 9), vy + (int)roundf(sinf(ang) * 9));
+            u8g2.drawLine(vx - (int)roundf(cosf(ang) * 4), vy - (int)roundf(sinf(ang) * 4),
+                          vx - (int)roundf(cosf(ang) * 9), vy - (int)roundf(sinf(ang) * 9));
+        }
+
+        // Clipped Track Marquee
+        u8g2.setClipWindow(27, 35, 126, 48);
+        u8g2.setFont(u8g2_font_6x10_tf);
+        int trW = u8g2.getStrWidth(g_spotify.trackName);
+        if (trW <= 98) {
+            u8g2.drawStr(27, 45, g_spotify.trackName);
+        } else {
+            if (now - g_deskLastMarquee >= 35) {
+                g_deskMarquee++;
+                if (g_deskMarquee > trW + 20) g_deskMarquee = -6;
+                g_deskLastMarquee = now;
+            }
+            u8g2.drawStr(27 - g_deskMarquee, 45, g_spotify.trackName);
+        }
+        u8g2.setMaxClipWindow();
+
+        // Artist + Animated 4-bar Equalizer
+        u8g2.setFont(u8g2_font_4x6_tf);
+        char artShort[20];
+        strncpy(artShort, g_spotify.artistName, 18);
+        artShort[18] = '\0';
+        u8g2.drawStr(27, 55, artShort);
+
+        if (g_spotify.isPlaying) {
+            for (int b = 0; b < 4; b++) {
+                int bh = 2 + ((now / (95 + b * 35) + b * 2) % 5);
+                u8g2.drawBox(112 + b * 3, 56 - bh, 2, bh);
+            }
+        } else {
+            u8g2.drawStr(106, 55, "PAUSE");
+        }
+
+        // Sleek Progress Bar
+        uint32_t prog = g_spotify.progressMs;
+        if (g_spotify.isPlaying && g_spotify.lastUpdateMs > 0) prog += (now - g_spotify.lastUpdateMs);
+        u8g2.drawRFrame(27, 59, 98, 4, 1);
         float ratio = min(1.0f, (float)prog / (float)g_spotify.durationMs);
-        int fw = (int)(ratio * 120);
-        if (fw > 0) u8g2.drawBox(4, 59, fw, 2);
+        int fw = (int)(ratio * 96);
+        if (fw > 0) u8g2.drawBox(28, 60, fw, 2);
+    } else {
+        // Idle Mini Desk Buddy when no Spotify song is active
+        int bob = (int)roundf(sinf((float)now / 900.0f) * 1.5f);
+        int blinkH = ((now % 3400) < 130) ? 2 : 11;
+        u8g2.drawRBox(10, 48 + bob - blinkH / 2, 8, blinkH, blinkH > 3 ? 2 : 0);
+        u8g2.drawRBox(23, 48 + bob - blinkH / 2, 8, blinkH, blinkH > 3 ? 2 : 0);
+        u8g2.setFont(u8g2_font_6x10_tf);
+        u8g2.drawStr(40, 47, "DESK READY");
+        u8g2.setFont(u8g2_font_4x6_tf);
+        u8g2.drawStr(40, 57, g_spotify.isConnected ? "Play Spotify anytime" : "Connecting Wi-Fi...");
+    }
+
+    // Toast feedback overlay (Play / Pause / Next)
+    if (now < g_toastExpireMs) {
+        u8g2.setFont(u8g2_font_6x10_tf);
+        int tw = u8g2.getStrWidth(g_toastMessage);
+        int tx = (128 - tw) / 2;
+        u8g2.setDrawColor(0); u8g2.drawRBox(tx - 6, 39, tw + 12, 16, 3);
+        u8g2.setDrawColor(1); u8g2.drawRFrame(tx - 6, 39, tw + 12, 16, 3);
+        u8g2.drawStr(tx, 51, g_toastMessage);
     }
 }
 
@@ -1063,37 +1225,59 @@ void drawDeskApp() {
 // 9. APP: CLOCK & DATE
 // ======================================================================================
 void drawClockApp() {
+    uint32_t now = millis();
     u8g2.clearBuffer();
     struct tm timeinfo;
     bool hasTime = getLocalTime(&timeinfo, 10);
 
+    // Minimal header
     u8g2.setFont(u8g2_font_4x6_tf);
-    u8g2.drawStr(4, 8, g_spotify.isConnected ? "NTP SYNC" : (g_wifiEnabled ? "OFFLINE" : "ECO MODE"));
-    u8g2.drawStr(94, 8, "IST +5:30");
-    u8g2.drawHLine(0, 11, 128);
+    if (g_spotify.isConnected) {
+        u8g2.drawDisc(5, 5, 2);
+        u8g2.drawStr(10, 7, "SYNC");
+    } else {
+        u8g2.drawStr(4, 7, g_wifiEnabled ? "OFFLINE" : "ECO");
+    }
+    u8g2.drawStr(106, 7, g_use12Hour ? "12H" : "24H");
+    u8g2.drawHLine(0, 10, 128);
 
     if (hasTime) {
-        char timeStr[16];
+        int hr = timeinfo.tm_hour;
         if (g_use12Hour) {
-            strftime(timeStr, sizeof(timeStr), "%I:%M:%S %p", &timeinfo);
-            u8g2.setFont(u8g2_font_helvB14_tr);
-        } else {
-            strftime(timeStr, sizeof(timeStr), "%H:%M:%S", &timeinfo);
-            u8g2.setFont(u8g2_font_logisoso20_tf);
+            hr = hr % 12; if (hr == 0) hr = 12;
         }
-        int tw = u8g2.getStrWidth(timeStr);
-        u8g2.drawStr((128 - tw) / 2, 37, timeStr);
+        bool colonOn = ((now / 500) % 2 == 0);
+        char hmStr[8];
+        snprintf(hmStr, sizeof(hmStr), colonOn ? "%02d:%02d" : "%02d %02d", hr, timeinfo.tm_min);
+        u8g2.setFont(u8g2_font_logisoso24_tf);
+        u8g2.drawStr(8, 39, hmStr);
+
+        // Rounded Seconds + AM/PM pill on right
+        u8g2.drawRFrame(90, 16, 32, 23, 3);
+        char secStr[6];
+        snprintf(secStr, sizeof(secStr), ":%02d", timeinfo.tm_sec);
+        u8g2.setFont(u8g2_font_6x10_tf);
+        u8g2.drawStr(97, 27, secStr);
+        if (g_use12Hour) {
+            u8g2.setFont(u8g2_font_4x6_tf);
+            u8g2.drawStr(102, 36, timeinfo.tm_hour >= 12 ? "PM" : "AM");
+        }
+
+        // 60-second sweeping bar
+        int secW = 2 + (timeinfo.tm_sec * 110) / 59;
+        u8g2.drawHLine(8, 44, 112);
+        u8g2.drawBox(8, 43, secW, 2);
 
         char dayDateStr[32];
         strftime(dayDateStr, sizeof(dayDateStr), "%a, %d %b %Y", &timeinfo);
         u8g2.setFont(u8g2_font_6x10_tf);
         int dw = u8g2.getStrWidth(dayDateStr);
-        u8g2.drawStr((128 - dw) / 2, 56, dayDateStr);
+        u8g2.drawStr((128 - dw) / 2, 58, dayDateStr);
     } else {
         u8g2.setFont(u8g2_font_6x10_tf);
         u8g2.drawStr(22, 34, "Syncing Time...");
         u8g2.setFont(u8g2_font_4x6_tf);
-        u8g2.drawStr(26, 48, g_wifiEnabled ? "Waiting for Wi-Fi" : "Enable Wi-Fi in Settings");
+        u8g2.drawStr(24, 48, g_wifiEnabled ? "Waiting for Wi-Fi" : "Enable Wi-Fi in Settings");
     }
 }
 
@@ -1238,13 +1422,14 @@ void initFlappy() {
 }
 
 void updateAndDrawFlappy() {
+    uint32_t now = millis();
     if (!flappyGameOver) {
         flappyV += 0.36f; flappyY += flappyV;
         if (flappyY < 0) { flappyY = 0; flappyV = 0; }
-        if (flappyY > 56) { flappyY = 56; flappyGameOver = true; soundHit(); }
+        if (flappyY > 52) { flappyY = 52; flappyGameOver = true; soundHit(); }
         for (int i = 0; i < 2; i++) {
             pipes[i].x -= 2;
-            if (pipes[i].x < -14) { pipes[i].x = 128 + random(8, 24); pipes[i].gapY = random(12, 36); pipes[i].passed = false; }
+            if (pipes[i].x < -14) { pipes[i].x = 128 + random(8, 24); pipes[i].gapY = random(10, 32); pipes[i].passed = false; }
             if (!pipes[i].passed && pipes[i].x + 12 < 24) {
                 pipes[i].passed = true; flappyScore++;
                 if (flappyScore > flappyHighScore) flappyHighScore = flappyScore;
@@ -1256,18 +1441,47 @@ void updateAndDrawFlappy() {
         }
     }
     u8g2.clearBuffer();
+
+    // Parallax drifting clouds
+    int c1 = 128 - ((now / 70) % 150);
+    int c2 = 128 - (((now / 95) + 75) % 150);
+    u8g2.drawHLine(c1, 10, 12); u8g2.drawHLine(c1 + 3, 9, 6);
+    u8g2.drawHLine(c2, 18, 10); u8g2.drawHLine(c2 + 2, 17, 5);
+
     for (int i = 0; i < 2; i++) {
         if (pipes[i].x > -14 && pipes[i].x < 128) {
             int px = pipes[i].x, gt = pipes[i].gapY, gb = gt + 25;
             u8g2.drawBox(px, 0, 12, gt); u8g2.drawBox(px - 1, gt - 3, 14, 3);
-            u8g2.drawBox(px, gb, 12, 64 - gb); u8g2.drawBox(px - 1, gb, 14, 3);
+            if (gb < 60) {
+                u8g2.drawBox(px, gb, 12, 60 - gb); u8g2.drawBox(px - 1, gb, 14, 3);
+            }
         }
     }
+
+    // Scrolling ground strip
+    u8g2.drawHLine(0, 60, 128);
+    int gOff = flappyGameOver ? 0 : (now / 25) % 8;
+    for (int gx = -gOff; gx < 128; gx += 8) {
+        u8g2.drawLine(gx + 3, 60, gx, 63);
+    }
+
+    // Bird with animated flapping wing
     int bx = 24, by = (int)flappyY;
     u8g2.drawRBox(bx, by, 10, 8, 2); u8g2.drawBox(bx + 8, by + 3, 3, 2);
-    u8g2.setDrawColor(0); u8g2.drawPixel(bx + 6, by + 2); u8g2.setDrawColor(1);
-    u8g2.setFont(u8g2_font_6x10_tf);
-    char scStr[24]; snprintf(scStr, sizeof(scStr), "%d", flappyScore); u8g2.drawStr(4, 10, scStr);
+    u8g2.setDrawColor(0);
+    u8g2.drawPixel(bx + 6, by + 2);
+    if (flappyV < 0 || ((now / 120) % 2 == 0)) u8g2.drawBox(bx + 2, by + 4, 4, 2);
+    else u8g2.drawBox(bx + 2, by + 2, 4, 2);
+    u8g2.setDrawColor(1);
+
+    // Score pill
+    u8g2.setFont(u8g2_font_5x7_tf);
+    char scStr[24]; snprintf(scStr, sizeof(scStr), "%d", flappyScore);
+    int sw = u8g2.getStrWidth(scStr);
+    u8g2.setDrawColor(0); u8g2.drawRBox(2, 2, sw + 6, 10, 2);
+    u8g2.setDrawColor(1); u8g2.drawRFrame(2, 2, sw + 6, 10, 2);
+    u8g2.drawStr(5, 10, scStr);
+
     if (flappyGameOver) {
         u8g2.drawRBox(14, 13, 100, 38, 4); u8g2.setDrawColor(0);
         u8g2.setFont(u8g2_font_6x10_tf); u8g2.drawStr(36, 25, "GAME OVER");
@@ -1290,6 +1504,7 @@ void initDino() {
 }
 
 void updateAndDrawDino() {
+    uint32_t now = millis();
     if (!dinoGameOver) {
         dinoScore++; if (dinoScore > dinoHighScore) dinoHighScore = dinoScore;
         if (dinoInAir) { dinoV += 0.48f; dinoY += dinoV; if (dinoY >= 44.0f) { dinoY = 44.0f; dinoV = 0.0f; dinoInAir = false; } }
@@ -1299,11 +1514,35 @@ void updateAndDrawDino() {
             if (cacti[i].x > 14 && cacti[i].x < 26 && dinoY + 11 > 56 - cacti[i].h) { dinoGameOver = true; soundHit(); }
         }
     }
-    u8g2.clearBuffer(); u8g2.drawHLine(0, 56, 128);
+    u8g2.clearBuffer();
+
+    // Parallax sky sun & drifting cloud
+    u8g2.drawCircle(18, 12, 4);
+    int dc = 128 - ((now / 65) % 150);
+    u8g2.drawHLine(dc, 16, 14); u8g2.drawHLine(dc + 3, 14, 7);
+
+    // Scrolling desert ground + pebbles
+    u8g2.drawHLine(0, 56, 128);
+    int gOff = dinoGameOver ? 0 : (now / 18) % 16;
+    for (int gx = -gOff; gx < 128; gx += 16) {
+        u8g2.drawHLine(gx + 2, 59, 3);
+        u8g2.drawPixel(gx + 10, 61);
+    }
+
+    // Dino with animated running stride
     int dy = (int)dinoY;
     u8g2.drawBox(16, dy, 10, 10); u8g2.drawBox(22, dy - 4, 6, 5);
+    u8g2.drawBox(13, dy + 4, 3, 3); // Tail
     u8g2.setDrawColor(0); u8g2.drawPixel(24, dy - 2); u8g2.setDrawColor(1);
-    u8g2.drawLine(18, dy + 10, 17, dy + 12); u8g2.drawLine(22, dy + 10, 23, dy + 12);
+    bool legStep = dinoInAir || ((now / 90) % 2 == 0);
+    if (legStep) {
+        u8g2.drawLine(18, dy + 10, 17, dy + 12);
+        u8g2.drawLine(22, dy + 10, 23, dy + 11);
+    } else {
+        u8g2.drawLine(18, dy + 10, 17, dy + 11);
+        u8g2.drawLine(22, dy + 10, 23, dy + 12);
+    }
+
     for (int i = 0; i < 2; i++) {
         int cx = cacti[i].x, ch = cacti[i].h;
         if (cx > -10 && cx < 128) {
@@ -1326,8 +1565,20 @@ void updateAndDrawDino() {
 // ======================================================================================
 // 14. APP: OWNER CARD ("IF FOUND")
 // ======================================================================================
+bool g_ownerShowQR = false;
+
 void drawOwnerApp() {
     u8g2.clearBuffer();
+    if (g_ownerShowQR) {
+        u8g2.drawXBM(6, 4, 56, 56, owner_qr_xbm);
+        u8g2.setFont(u8g2_font_5x7_tf);
+        u8g2.drawStr(70, 22, "SCAN TO");
+        u8g2.drawStr(70, 32, "CONTACT");
+        u8g2.setFont(u8g2_font_4x6_tf);
+        u8g2.drawStr(70, 50, "Tap: Card");
+        return;
+    }
+
     u8g2.drawRFrame(2, 2, 124, 60, 4);
     u8g2.setFont(u8g2_font_6x10_tf);
     u8g2.drawStr((128 - u8g2.getStrWidth(OWNER_LINE_1)) / 2, 16, OWNER_LINE_1);
@@ -1344,7 +1595,8 @@ void drawOwnerApp() {
 // 15. APP: SETTINGS (5 Options, Scrolling List, Saved to NVS)
 // ======================================================================================
 int g_settingsCursor = 0;
-const int SETTINGS_COUNT = 5;
+const int SETTINGS_COUNT = 6;
+bool g_lyricsGapAnim = true;
 
 void drawSettingsApp() {
     u8g2.clearBuffer();
@@ -1376,6 +1628,7 @@ void drawSettingsApp() {
         else if (i == 2) { label = "Clock"; snprintf(valStr, sizeof(valStr), "%s", g_use12Hour ? "12H" : "24H"); }
         else if (i == 3) { label = "Auto-Off"; if (g_autoDimSec == 0) snprintf(valStr, sizeof(valStr), "OFF"); else snprintf(valStr, sizeof(valStr), "%ds", g_autoDimSec); }
         else if (i == 4) { label = "Wi-Fi"; snprintf(valStr, sizeof(valStr), "%s", g_wifiEnabled ? (g_spotify.isConnected ? "ON" : "WAIT") : "OFF"); }
+        else if (i == 5) { label = "Gap Anim"; snprintf(valStr, sizeof(valStr), "%s", g_lyricsGapAnim ? "ON" : "OFF"); }
 
         u8g2.drawStr(7, y, label);
         u8g2.drawStr(94, y, valStr);
@@ -1409,33 +1662,65 @@ void drawSpotifyApp() {
     u8g2.clearBuffer();
     u8g2.setFont(u8g2_font_4x6_tf);
     if (!g_wifiEnabled) u8g2.drawStr(4, 8, "ECO");
-    else if (g_spotify.isConnected) { u8g2.drawDisc(5, 6, 2); u8g2.drawStr(10, 8, "NET"); }
+    else if (g_spotify.isConnected) { u8g2.drawDisc(5, 5, 2); u8g2.drawStr(10, 8, "NET"); }
     else u8g2.drawStr(4, 8, "OFF");
 
-    u8g2.setFont(u8g2_font_6x10_tf);
-    u8g2.drawStr(43, 9, "SPOTIFY");
+    u8g2.setFont(u8g2_font_5x7_tf);
+    u8g2.drawStr(34, 8, "NOW PLAYING");
 
-    if (g_spotify.isPlaying) u8g2.drawTriangle(120, 3, 120, 9, 125, 6);
-    else { u8g2.drawBox(120, 3, 2, 6); u8g2.drawBox(124, 3, 2, 6); }
-    u8g2.drawHLine(0, 12, 128);
+    if (g_spotify.isPlaying) u8g2.drawTriangle(120, 2, 120, 8, 125, 5);
+    else { u8g2.drawBox(120, 2, 2, 6); u8g2.drawBox(124, 2, 2, 6); }
+    u8g2.drawHLine(0, 11, 128);
 
+    // Spinning Vinyl Disc on left
+    int vx = 18, vy = 31;
+    u8g2.drawCircle(vx, vy, 13);
+    u8g2.drawCircle(vx, vy, 9);
+    u8g2.drawDisc(vx, vy, 3);
+    u8g2.setDrawColor(0); u8g2.drawPixel(vx, vy); u8g2.setDrawColor(1);
+    if (g_spotify.isPlaying) {
+        float ang = (float)now / 260.0f;
+        u8g2.drawLine(vx + (int)roundf(cosf(ang) * 5), vy + (int)roundf(sinf(ang) * 5),
+                      vx + (int)roundf(cosf(ang) * 12), vy + (int)roundf(sinf(ang) * 12));
+        u8g2.drawLine(vx - (int)roundf(cosf(ang) * 5), vy - (int)roundf(sinf(ang) * 5),
+                      vx - (int)roundf(cosf(ang) * 12), vy - (int)roundf(sinf(ang) * 12));
+    }
+
+    // Track Name (clipped smoothly to right column)
+    u8g2.setClipWindow(36, 14, 126, 30);
     u8g2.setFont(u8g2_font_helvB08_tr);
     int trackWidth = u8g2.getStrWidth(g_spotify.trackName);
-    if (trackWidth <= 122) {
-        u8g2.drawStr((128 - trackWidth) / 2, 28, g_spotify.trackName);
+    if (trackWidth <= 88) {
+        u8g2.drawStr(36, 26, g_spotify.trackName);
     } else {
         if (now - g_lastMarqueeMs >= 35) {
             g_marqueeOffset++;
             if (g_marqueeOffset > trackWidth + 24) g_marqueeOffset = -8;
             g_lastMarqueeMs = now;
         }
-        u8g2.drawStr(3 - g_marqueeOffset, 28, g_spotify.trackName);
+        u8g2.drawStr(36 - g_marqueeOffset, 26, g_spotify.trackName);
+    }
+    u8g2.setMaxClipWindow();
+
+    // Artist Name
+    u8g2.setFont(u8g2_font_5x7_tf);
+    char artBuf[20];
+    strncpy(artBuf, g_spotify.artistName, 17);
+    artBuf[17] = '\0';
+    u8g2.drawStr(36, 36, artBuf);
+
+    // 5-bar Spectrum Equalizer + Status
+    if (g_spotify.isPlaying) {
+        for (int b = 0; b < 5; b++) {
+            int bh = 2 + ((now / (85 + b * 32) + b * 2) % 6);
+            u8g2.drawBox(36 + b * 4, 47 - bh, 2, bh);
+        }
+    } else {
+        u8g2.setFont(u8g2_font_4x6_tf);
+        u8g2.drawStr(36, 46, "PAUSED");
     }
 
-    u8g2.setFont(u8g2_font_profont11_mf);
-    int artistWidth = u8g2.getStrWidth(g_spotify.artistName);
-    u8g2.drawStr(max(3, (128 - artistWidth) / 2), 41, g_spotify.artistName);
-
+    // Elapsed / Total Time + Progress Bar with round knob
     char elapsedStr[12], totalStr[12];
     formatTime(currentProgress, elapsedStr, sizeof(elapsedStr));
     formatTime(g_spotify.durationMs, totalStr, sizeof(totalStr));
@@ -1444,21 +1729,22 @@ void drawSpotifyApp() {
     u8g2.drawStr(3, 60, elapsedStr);
     u8g2.drawStr(106, 60, totalStr);
 
-    int barX = 26, barY = 56, barW = 76, barH = 4;
-    u8g2.drawRFrame(barX, barY, barW, barH, 1);
+    int barX = 26, barY = 56, barW = 76;
+    u8g2.drawHLine(barX, barY + 1, barW);
     if (g_spotify.durationMs > 0) {
         float ratio = min(1.0f, (float)currentProgress / (float)g_spotify.durationMs);
-        int fillW = (int)(ratio * (barW - 2));
-        if (fillW > 0) u8g2.drawBox(barX + 1, barY + 1, fillW, barH - 2);
+        int fillW = (int)(ratio * barW);
+        if (fillW > 0) u8g2.drawBox(barX, barY, fillW, 3);
+        u8g2.drawDisc(barX + fillW, barY + 1, 2);
     }
 
     if (now < g_toastExpireMs) {
         u8g2.setFont(u8g2_font_6x10_tf);
         int tw = u8g2.getStrWidth(g_toastMessage);
         int tx = (128 - tw) / 2;
-        u8g2.setDrawColor(0); u8g2.drawRBox(tx - 6, 20, tw + 12, 16, 3);
-        u8g2.setDrawColor(1); u8g2.drawRFrame(tx - 6, 20, tw + 12, 16, 3);
-        u8g2.drawStr(tx, 32, g_toastMessage);
+        u8g2.setDrawColor(0); u8g2.drawRBox(tx - 6, 22, tw + 12, 16, 3);
+        u8g2.setDrawColor(1); u8g2.drawRFrame(tx - 6, 22, tw + 12, 16, 3);
+        u8g2.drawStr(tx, 34, g_toastMessage);
     }
 }
 
@@ -1516,6 +1802,9 @@ void drawWrappedActiveLyric(const char* text, int slideY) {
     }
 }
 
+int g_lyricMarquee = 0;
+uint32_t g_lyricLastMarqueeMs = 0;
+
 void drawLyricsApp() {
     uint32_t now = millis();
     uint32_t currentProgress = g_spotify.progressMs;
@@ -1526,15 +1815,23 @@ void drawLyricsApp() {
 
     u8g2.clearBuffer();
 
-    // Compact Header: Track name + animated equalizer bars + Play/Pause icon + progress bar
+    // Compact Header: Clipped Track Marquee + animated equalizer bars + Play/Pause + progress bar
+    u8g2.setClipWindow(2, 0, 104, 10);
     u8g2.setFont(u8g2_font_4x6_tf);
-    char hdr[26];
-    strncpy(hdr, g_spotify.trackName, 24);
-    hdr[24] = '\0';
-    u8g2.drawStr(2, 7, hdr);
+    int htw = u8g2.getStrWidth(g_spotify.trackName);
+    if (htw <= 100) {
+        u8g2.drawStr(2, 7, g_spotify.trackName);
+    } else {
+        if (now - g_lyricLastMarqueeMs >= 45) {
+            g_lyricMarquee++;
+            if (g_lyricMarquee > htw + 20) g_lyricMarquee = -4;
+            g_lyricLastMarqueeMs = now;
+        }
+        u8g2.drawStr(2 - g_lyricMarquee, 7, g_spotify.trackName);
+    }
+    u8g2.setMaxClipWindow();
 
     if (g_spotify.isPlaying) {
-        // 3 animated audio visualizer bars
         for (int b = 0; b < 3; b++) {
             int bh = 2 + ((now / (110 + b * 45) + b * 2) % 5);
             u8g2.drawBox(108 + b * 3, 8 - bh, 2, bh);
@@ -1558,7 +1855,6 @@ void drawLyricsApp() {
         return;
     }
 
-    // Apply lead offset so line switches right on the beat
     uint32_t syncMs = currentProgress + LYRIC_SYNC_OFFSET_MS;
     int activeIdx = -1;
     for (int i = 0; i < g_lyricCount; i++) {
@@ -1566,7 +1862,6 @@ void drawLyricsApp() {
         else break;
     }
 
-    // Trigger smooth slide-in animation on line change
     if (activeIdx != g_prevActiveLyricIdx) {
         g_prevActiveLyricIdx = activeIdx;
         g_lyricAnimStartMs = now;
@@ -1586,22 +1881,49 @@ void drawLyricsApp() {
         u8g2.drawStr(6, 19 + slideY / 2, prevBuf);
     }
 
-    // Active line (word-wrapped, supports up to 3 lines so bracketed vocals never clip)
-    if (activeIdx >= 0) {
+    // Active line (or smart gap-length indicator)
+    int nextIdx = activeIdx + 1;
+    if (activeIdx >= 0 && strcmp(g_lyrics[activeIdx].text, "~ ~ ~") != 0) {
         drawWrappedActiveLyric(g_lyrics[activeIdx].text, slideY);
     } else {
-        u8g2.setFont(u8g2_font_6x10_tf);
-        u8g2.drawStr(6, 35, "~ ~ ~");
+        uint32_t gapStart = (activeIdx < 0) ? 0 : g_lyrics[activeIdx].ms;
+        uint32_t gapEnd   = (nextIdx < g_lyricCount) ? g_lyrics[nextIdx].ms : g_spotify.durationMs;
+        uint32_t gapTotal = (gapEnd > gapStart) ? (gapEnd - gapStart) : 0;
+        float gapProg = (gapTotal > 0)
+            ? min(1.0f, max(0.0f, (float)(syncMs - gapStart) / (float)gapTotal))
+            : 0.0f;
+
+        if (g_lyricsGapAnim) {
+            // 7 smooth flowing wave capsules (h >= 4 so r=2 never overflows U8g2)
+            float filledPos = gapProg * 7.0f;
+            for (int i = 0; i < 7; i++) {
+                int bx = 24 + i * 12;
+                float wave = (sinf((float)now / 260.0f - i * 0.75f) + 1.0f) * 0.5f;
+                int h = 4 + (int)roundf(wave * 8.0f); // 4..12px (safe for r=2)
+                if ((float)(i + 1) <= filledPos) {
+                    u8g2.drawRBox(bx, 34 - h / 2, 6, h, 2);
+                } else if ((float)i < filledPos) {
+                    int fh = min(14, h + 2);
+                    u8g2.drawRBox(bx, 34 - fh / 2, 6, fh, 2);
+                } else {
+                    u8g2.drawRFrame(bx, 34 - h / 2, 6, h, 2);
+                }
+            }
+        } else {
+            u8g2.setFont(u8g2_font_5x7_tf);
+            int sw = u8g2.getStrWidth("~ ~ ~");
+            u8g2.drawStr((128 - sw) / 2, 37, "~ ~ ~");
+        }
     }
 
-    // Next upcoming line (5x7 at bottom)
-    int nextIdx = activeIdx + 1;
+    // Next upcoming line with subtle chevron
     if (nextIdx < g_lyricCount) {
         u8g2.setFont(u8g2_font_5x7_tf);
-        char nextBuf[25];
-        strncpy(nextBuf, g_lyrics[nextIdx].text, 24);
-        nextBuf[24] = '\0';
-        u8g2.drawStr(6, 62, nextBuf);
+        u8g2.drawStr(2, 62, ">");
+        char nextBuf[24];
+        strncpy(nextBuf, g_lyrics[nextIdx].text, 23);
+        nextBuf[23] = '\0';
+        u8g2.drawStr(9, 62, nextBuf);
     }
 }
 
@@ -1776,6 +2098,8 @@ int  g_playerBulletX = -1, g_playerBulletY = -1;
 int  g_invScore = 0, g_invHighScore = 0;
 bool g_invGameOver = false;
 uint32_t g_invLastMoveMs = 0, g_invLastBulletMs = 0;
+int  g_invBoomX = -1, g_invBoomY = -1;
+uint32_t g_invBoomUntil = 0;
 
 void initInvaders() {
     for (int r = 0; r < INV_ROWS; r++)
@@ -1788,6 +2112,7 @@ void initInvaders() {
     g_invBulletX    = -1; g_invBulletY    = -1;
     g_invScore = 0;
     g_invGameOver = false;
+    g_invBoomUntil = 0;
     g_invLastMoveMs = millis();
     g_invLastBulletMs = millis();
 }
@@ -1880,6 +2205,7 @@ void updateAndDrawInvaders() {
                             g_invAlive--;
                             g_invScore += (3 - r) * 10;
                             if (g_invScore > g_invHighScore) g_invHighScore = g_invScore;
+                            g_invBoomX = ix + 4; g_invBoomY = iy + 3; g_invBoomUntil = now + 180;
                             g_playerBulletX = -1; g_playerBulletY = -1;
                             soundCoin();
                             if (g_invAlive == 0) { g_invGameOver = true; soundAlarm(); }
@@ -1903,6 +2229,13 @@ void updateAndDrawInvaders() {
     // --- Draw ---
     u8g2.clearBuffer();
 
+    // Subtle twinkling starfield
+    const uint8_t sx[] = { 12, 34, 58, 84, 108, 22, 70, 118 };
+    const uint8_t sy[] = { 14, 28, 12, 34, 18, 44, 48, 40 };
+    for (int i = 0; i < 8; i++) {
+        if (((now / (280 + i * 70)) + i) % 3 != 0) u8g2.drawPixel(sx[i], sy[i]);
+    }
+
     // HUD
     u8g2.setFont(u8g2_font_4x6_tf);
     char hstr[22];
@@ -1920,6 +2253,12 @@ void updateAndDrawInvaders() {
         }
     }
 
+    // Alien hit explosion burst
+    if (now < g_invBoomUntil) {
+        u8g2.drawLine(g_invBoomX - 4, g_invBoomY - 4, g_invBoomX + 4, g_invBoomY + 4);
+        u8g2.drawLine(g_invBoomX + 4, g_invBoomY - 4, g_invBoomX - 4, g_invBoomY + 4);
+    }
+
     // Player bullets
     if (g_playerBulletY >= 0) u8g2.drawVLine(g_playerBulletX, g_playerBulletY, 4);
 
@@ -1929,10 +2268,14 @@ void updateAndDrawInvaders() {
         u8g2.drawPixel(g_invBulletX, g_invBulletY + 2);
     }
 
-    // Player ship (simple caret shape)
+    // Player ship + animated thruster flicker
     int px = g_playerX;
     u8g2.drawBox(px - 4, 55, 9, 3);
     u8g2.drawBox(px - 1, 53, 3, 2);
+    if (!g_invGameOver && ((now / 70) % 2 == 0)) {
+        u8g2.drawPixel(px - 2, 58);
+        u8g2.drawPixel(px + 2, 58);
+    }
 
     // Ground line
     u8g2.drawHLine(0, 59, 128);
@@ -1942,7 +2285,7 @@ void updateAndDrawInvaders() {
         u8g2.drawRBox(14, 20, 100, 28, 4);
         u8g2.setDrawColor(0);
         u8g2.setFont(u8g2_font_6x10_tf);
-        u8g2.drawStr(won ? 32 : 32, 32, won ? "YOU WIN!" : "GAME OVER");
+        u8g2.drawStr(32, 32, won ? "YOU WIN!" : "GAME OVER");
         u8g2.setFont(u8g2_font_4x6_tf);
         u8g2.drawStr(34, 42, "TAP TO RETRY");
         u8g2.setDrawColor(1);
@@ -2055,7 +2398,7 @@ void handleTouchEvents() {
             if (!g_exitTriggered && holdDuration >= HOLD_ENTER_MS) {
                 g_exitTriggered = true; g_tapCount = 0;
                 soundSelect();
-                g_currentApp = APP_MENU;
+                switchApp(APP_MENU);
             }
         } else if (g_currentApp != APP_MENU) {
             if (holdDuration >= 380) {
@@ -2064,7 +2407,7 @@ void handleTouchEvents() {
             if (!g_exitTriggered && holdDuration >= GLOBAL_EXIT_MS) {
                 g_exitTriggered = true; g_holdExitProgress = 0.0f; g_tapCount = 0;
                 soundExit();
-                g_currentApp = APP_MENU;
+                switchApp(APP_MENU);
             }
         }
     } else if (!rawTouch && g_touchHeld) {
@@ -2081,7 +2424,7 @@ void handleTouchEvents() {
         if (!g_exitTriggered && holdDuration > DEBOUNCE_MS) {
             if (g_currentApp == APP_MENU && holdDuration >= HOLD_ENTER_MS) {
                 soundSelect();
-                g_currentApp = (AppId)g_selectedMenuIndex;
+                switchApp((AppId)g_selectedMenuIndex);
                 if (g_currentApp == APP_FLAPPY)   initFlappy();
                 if (g_currentApp == APP_DINO)     initDino();
                 if (g_currentApp == APP_INVADERS) initInvaders();
@@ -2102,23 +2445,38 @@ void handleTouchEvents() {
 
             if (g_currentApp == APP_MENU) {
                 soundTick();
-                g_selectedMenuIndex++;
-                if (g_selectedMenuIndex > TOTAL_MENU_ITEMS) g_selectedMenuIndex = 1;
+                if (taps == 1) {
+                    g_selectedMenuIndex++;
+                    if (g_selectedMenuIndex > TOTAL_MENU_ITEMS) g_selectedMenuIndex = 1;
+                } else {
+                    g_selectedMenuIndex--;
+                    if (g_selectedMenuIndex < 1) g_selectedMenuIndex = TOTAL_MENU_ITEMS;
+                }
             }
             else if (g_currentApp == APP_BUDDY) {
                 if (taps == 1) {
-                    faceMood = 1; faceReactionUntil = now + 1200;
+                    g_happyCycle = (g_happyCycle % 4) + 1;
+                    faceMood = g_happyCycle;
+                    faceReactionUntil = now + 1800;
                     playTone(1800, 35); delay(12); playTone(2600, 50);
-                } else {
-                    faceMood = 2; faceReactionUntil = now + 1800;
+                } else if (taps == 2) {
+                    faceMood = 5; faceReactionUntil = now + 1800;
                     for (int f = 900; f > 300; f -= 100) playTone(f, 20);
+                } else {
+                    soundSelect();
+                    switchApp(APP_DESK);
+                    if (g_spotifyTaskHandle) xTaskNotifyGive(g_spotifyTaskHandle);
                 }
             }
             else if (g_currentApp == APP_SPOTIFY || g_currentApp == APP_DESK || g_currentApp == APP_LYRICS) {
                 if (taps == 1) {
                     triggerSpotifyCmd(g_spotify.isPlaying ? CMD_PAUSE : CMD_PLAY, "");
-                } else {
+                } else if (taps == 2) {
                     triggerSpotifyCmd(CMD_NEXT, ">> NEXT >>");
+                } else {
+                    soundSelect();
+                    switchApp(g_currentApp == APP_LYRICS ? APP_SPOTIFY : APP_LYRICS);
+                    if (g_spotifyTaskHandle) xTaskNotifyGive(g_spotifyTaskHandle);
                 }
             }
             else if (g_currentApp == APP_TIMER) {
@@ -2166,6 +2524,12 @@ void handleTouchEvents() {
                     g_galleryShowCaption = !g_galleryShowCaption;
                 }
             }
+            else if (g_currentApp == APP_OWNER) {
+                if (taps == 1) {
+                    soundTick();
+                    g_ownerShowQR = !g_ownerShowQR;
+                }
+            }
             else if (g_currentApp == APP_SETTINGS) {
                 soundTick();
                 if (taps == 1) {
@@ -2187,6 +2551,9 @@ void handleTouchEvents() {
                         setWifiPower(!g_wifiEnabled);
                         prefs.putBool("wifi", g_wifiEnabled);
                         if (g_spotifyTaskHandle) xTaskNotifyGive(g_spotifyTaskHandle);
+                    } else if (g_settingsCursor == 5) {
+                        g_lyricsGapAnim = !g_lyricsGapAnim;
+                        prefs.putBool("gapAnim", g_lyricsGapAnim);
                     }
                 } else {
                     g_settingsCursor = (g_settingsCursor + 1) % SETTINGS_COUNT;
@@ -2213,6 +2580,7 @@ void setup() {
     g_use12Hour       = prefs.getBool("h12", false);
     g_autoDimIdx      = prefs.getInt("autodim", 0);
     g_autoDimSec      = AUTO_DIM_OPTS[g_autoDimIdx % 3];
+    g_lyricsGapAnim   = prefs.getBool("gapAnim", true);
 
     pinMode(PIN_TOUCH, INPUT);
     pinMode(PIN_PIEZO_A, OUTPUT);
@@ -2221,8 +2589,8 @@ void setup() {
     digitalWrite(PIN_PIEZO_B, LOW);
 
     Wire.begin(PIN_SDA, PIN_SCL);
-    Wire.setClock(400000);
-    u8g2.setBusClock(400000);
+    Wire.setClock(800000);
+    u8g2.setBusClock(800000);
     u8g2.begin();
     u8g2.setContrast(CONTRAST_VALUES[g_brightnessLevel]);
 
@@ -2263,7 +2631,7 @@ void loop() {
     }
 
     static uint32_t lastRenderMs = 0;
-    uint32_t frameInterval = (g_currentApp == APP_FLAPPY || g_currentApp == APP_DINO || g_currentApp == APP_INVADERS) ? 20 : 30;
+    const uint32_t frameInterval = (g_currentApp == APP_FLAPPY || g_currentApp == APP_DINO || g_currentApp == APP_INVADERS) ? 30 : 16;
 
     if (millis() - lastRenderMs >= frameInterval) {
         lastRenderMs = millis();
