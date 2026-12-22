@@ -35,6 +35,7 @@
 #include <Preferences.h>
 #include <time.h>
 #include "carnation_xbm.h"
+#include "study_loop_xbm.h"
 #include "secrets.h"
 
 // ======================================================================================
@@ -254,14 +255,18 @@ void fetchCurrentlyPlaying() {
         JsonDocument doc;
         if (!deserializeJson(doc, https.getString())) {
             uint32_t rttHalf = (millis() - reqStartMs) / 2;
-            portENTER_CRITICAL(&stateMutex);
-            g_spotify.isPlaying = doc["is_playing"] | false;
-            g_spotify.progressMs = doc["progress_ms"] | 0;
-            g_spotify.durationMs = doc["item"]["duration_ms"] | 0;
-            g_spotify.lastUpdateMs = millis() - rttHalf;
-            const char* name = doc["item"]["name"] | "Unknown Track";
-            strncpy(g_spotify.trackName, name, sizeof(g_spotify.trackName) - 1);
+            uint32_t newProg = doc["progress_ms"] | 0;
+            bool newPlaying  = doc["is_playing"] | false;
+            uint32_t newDur  = doc["item"]["duration_ms"] | 0;
+            const char* name   = doc["item"]["name"] | "Unknown Track";
             const char* artist = doc["item"]["artists"][0]["name"] | "Unknown Artist";
+
+            portENTER_CRITICAL(&stateMutex);
+            g_spotify.isPlaying    = newPlaying;
+            g_spotify.progressMs   = newProg;
+            g_spotify.durationMs   = newDur;
+            g_spotify.lastUpdateMs = millis() - rttHalf;
+            strncpy(g_spotify.trackName, name, sizeof(g_spotify.trackName) - 1);
             strncpy(g_spotify.artistName, artist, sizeof(g_spotify.artistName) - 1);
             portEXIT_CRITICAL(&stateMutex);
         }
@@ -574,6 +579,22 @@ void parseLrcText(const char* lrc) {
     portEXIT_CRITICAL(&stateMutex);
 }
 
+// Strip Spotify suffixes like "(Remastered 2023)", "(feat. ...)", or "- Radio Edit"
+void cleanTrackName(const char* src, char* dst, size_t maxLen) {
+    size_t j = 0;
+    for (size_t i = 0; src[i] != '\0' && j + 1 < maxLen; i++) {
+        if (src[i] == '(' || src[i] == '[') break;
+        if (src[i] == ' ' && src[i + 1] == '-' && src[i + 2] == ' ') break;
+        dst[j++] = src[i];
+    }
+    while (j > 0 && dst[j - 1] == ' ') j--;
+    dst[j] = '\0';
+    if (j == 0) {
+        strncpy(dst, src, maxLen - 1);
+        dst[maxLen - 1] = '\0';
+    }
+}
+
 void fetchLyricsForCurrentTrack() {
     if (!g_wifiEnabled || WiFi.status() != WL_CONNECTED) return;
 
@@ -593,11 +614,13 @@ void fetchLyricsForCurrentTrack() {
         return;
     }
 
+    char cleanTrack[96];
+    cleanTrackName(track, cleanTrack, sizeof(cleanTrack));
+
     portENTER_CRITICAL(&stateMutex);
     g_lyricsLoading = true;
     g_lyricCount = 0;
     strcpy(g_lyricsStatus, "Loading lyrics...");
-    snprintf(g_lyricsTrackKey, sizeof(g_lyricsTrackKey), "%s|%s", track, artist);
     portEXIT_CRITICAL(&stateMutex);
 
     WiFiClientSecure client;
@@ -605,17 +628,19 @@ void fetchLyricsForCurrentTrack() {
     client.setTimeout(6000);
     HTTPClient https;
     https.setTimeout(6000);
-    https.addHeader("User-Agent", "KeychainBuddyOS/1.0");
 
-    String url = "https://lrclib.net/api/get?track_name=" + urlEncode(track) +
+    int targetSec = (int)(durMs / 1000);
+    String url = "https://lrclib.net/api/get?track_name=" + urlEncode(cleanTrack) +
                  "&artist_name=" + urlEncode(artist) +
-                 "&duration=" + String(durMs / 1000);
+                 "&duration=" + String(targetSec);
 
     bool ok = false;
+    bool gotDefinitiveResponse = false;
     if (https.begin(client, url)) {
         https.addHeader("User-Agent", "KeychainBuddyOS/1.0");
         int code = https.GET();
-        Serial.printf("[Lyrics] /api/get HTTP %d\n", code);
+        Serial.printf("[Lyrics] /api/get HTTP %d (%s)\n", code, cleanTrack);
+        if (code == 200 || code == 404) gotDefinitiveResponse = true;
         if (code == 200) {
             JsonDocument doc;
             if (!deserializeJson(doc, https.getString())) {
@@ -629,24 +654,33 @@ void fetchLyricsForCurrentTrack() {
         https.end();
     }
 
-    // Fallback to /api/search if exact duration match wasn't found
+    // Fallback to /api/search picking the closest duration match
     if (!ok) {
-        String sUrl = "https://lrclib.net/api/search?track_name=" + urlEncode(track) +
+        String sUrl = "https://lrclib.net/api/search?track_name=" + urlEncode(cleanTrack) +
                       "&artist_name=" + urlEncode(artist);
         if (https.begin(client, sUrl)) {
             https.addHeader("User-Agent", "KeychainBuddyOS/1.0");
             int code = https.GET();
             Serial.printf("[Lyrics] /api/search HTTP %d\n", code);
+            if (code == 200 || code == 404) gotDefinitiveResponse = true;
             if (code == 200) {
                 JsonDocument doc;
                 if (!deserializeJson(doc, https.getString()) && doc.is<JsonArray>()) {
+                    const char* bestSynced = nullptr;
+                    int bestDiff = 999999;
                     for (JsonObject item : doc.as<JsonArray>()) {
                         const char* synced = item["syncedLyrics"] | "";
-                        if (strlen(synced) > 0) {
-                            parseLrcText(synced);
-                            ok = true;
-                            break;
+                        if (strlen(synced) == 0) continue;
+                        int itemDur = item["duration"] | 0;
+                        int diff = abs(itemDur - targetSec);
+                        if (diff < bestDiff) {
+                            bestDiff = diff;
+                            bestSynced = synced;
                         }
+                    }
+                    if (bestSynced) {
+                        parseLrcText(bestSynced);
+                        ok = true;
                     }
                 }
             }
@@ -656,8 +690,11 @@ void fetchLyricsForCurrentTrack() {
 
     portENTER_CRITICAL(&stateMutex);
     g_lyricsLoading = false;
+    if (gotDefinitiveResponse) {
+        snprintf(g_lyricsTrackKey, sizeof(g_lyricsTrackKey), "%s|%s", track, artist);
+    }
     if (!ok && g_lyricCount == 0) {
-        strcpy(g_lyricsStatus, "No synced lyrics");
+        strcpy(g_lyricsStatus, gotDefinitiveResponse ? "No synced lyrics" : "Retry soon...");
     }
     portEXIT_CRITICAL(&stateMutex);
 }
@@ -718,8 +755,8 @@ void spotifyBackgroundTask(void* parameter) {
             initialFetchDone = true;
         }
 
-        // Fetch synced lyrics whenever song changes while in Lyrics app
-        if (g_currentApp == APP_LYRICS) {
+        // Pre-fetch synced lyrics whenever song changes in Lyrics, Spotify, or Desk Mode
+        if (g_currentApp == APP_LYRICS || g_currentApp == APP_SPOTIFY || g_currentApp == APP_DESK) {
             char curKey[164];
             portENTER_CRITICAL(&stateMutex);
             snprintf(curKey, sizeof(curKey), "%s|%s", g_spotify.trackName, g_spotify.artistName);
@@ -1595,8 +1632,9 @@ void drawOwnerApp() {
 // 15. APP: SETTINGS (5 Options, Scrolling List, Saved to NVS)
 // ======================================================================================
 int g_settingsCursor = 0;
-const int SETTINGS_COUNT = 6;
+const int SETTINGS_COUNT = 7;
 bool g_lyricsGapAnim = true;
+int g_lyricOffsetMs = 450; // Configurable in Settings (-1000..+1000ms in 250ms steps)
 
 void drawSettingsApp() {
     u8g2.clearBuffer();
@@ -1629,6 +1667,7 @@ void drawSettingsApp() {
         else if (i == 3) { label = "Auto-Off"; if (g_autoDimSec == 0) snprintf(valStr, sizeof(valStr), "OFF"); else snprintf(valStr, sizeof(valStr), "%ds", g_autoDimSec); }
         else if (i == 4) { label = "Wi-Fi"; snprintf(valStr, sizeof(valStr), "%s", g_wifiEnabled ? (g_spotify.isConnected ? "ON" : "WAIT") : "OFF"); }
         else if (i == 5) { label = "Gap Anim"; snprintf(valStr, sizeof(valStr), "%s", g_lyricsGapAnim ? "ON" : "OFF"); }
+        else if (i == 6) { label = "Lyric Off"; snprintf(valStr, sizeof(valStr), "%+.2fs", (float)g_lyricOffsetMs / 1000.0f); }
 
         u8g2.drawStr(7, y, label);
         u8g2.drawStr(94, y, valStr);
@@ -1855,7 +1894,8 @@ void drawLyricsApp() {
         return;
     }
 
-    uint32_t syncMs = currentProgress + LYRIC_SYNC_OFFSET_MS;
+    int32_t syncSigned = (int32_t)currentProgress + g_lyricOffsetMs;
+    uint32_t syncMs = (syncSigned > 0) ? (uint32_t)syncSigned : 0;
     int activeIdx = -1;
     for (int i = 0; i < g_lyricCount; i++) {
         if (g_lyrics[i].ms <= syncMs) activeIdx = i;
@@ -1871,6 +1911,9 @@ void drawLyricsApp() {
     if (animElapsed < 160) {
         slideY = (int)((160 - animElapsed) * 7 / 160);
     }
+
+    // Clip lyric area so slide-in animation never overlaps header/bottom border
+    u8g2.setClipWindow(0, 12, 127, 63);
 
     // Previous line (smaller at top)
     if (activeIdx > 0) {
@@ -1925,6 +1968,7 @@ void drawLyricsApp() {
         nextBuf[23] = '\0';
         u8g2.drawStr(9, 62, nextBuf);
     }
+    u8g2.setMaxClipWindow();
 }
 
 // ======================================================================================
@@ -2293,34 +2337,103 @@ void updateAndDrawInvaders() {
 }
 
 // ======================================================================================
-// 19b. APP: GALLERY (Live White Carnation)
+// 19b. APP: GALLERY (Sub-menu + White Carnation + Lo-Fi Study Loop)
 // ======================================================================================
+const char* GALLERY_NAMES[] = { "White Carnation", "Lo-Fi Study" };
+const int GALLERY_COUNT = 2;
+int  g_galleryIndex = 0;
+bool g_galleryInMenu = true;
 bool g_galleryShowCaption = false;
 
 void drawGalleryApp() {
     uint32_t now = millis();
     u8g2.clearBuffer();
 
-    // Slow, gentle wind motion (to and fro)
-    int sway = (int)roundf(sinf((float)now / 1400.0f) * 3.0f);
-    int fx = 35 + sway;
-    int fy = 1;
+    if (g_galleryInMenu) {
+        u8g2.setFont(u8g2_font_5x7_tf);
+        u8g2.drawStr(4, 8, "GALLERY");
+        u8g2.setFont(u8g2_font_4x6_tf);
+        u8g2.drawStr(74, 8, "2x:Open");
+        u8g2.drawHLine(0, 11, 128);
 
-    // Anchored stem & leaves bending slightly with the bloom
-    u8g2.drawLine(64, 63, 64 + sway, 55);
-    u8g2.drawLine(64 + sway / 2, 60, 56 + sway / 2, 56);
-    u8g2.drawLine(64 + sway / 2, 61, 72 + sway / 2, 57);
+        for (int i = 0; i < GALLERY_COUNT; i++) {
+            int y = 29 + i * 18;
+            bool sel = (i == g_galleryIndex);
+            if (sel) {
+                u8g2.drawRBox(6, y - 10, 116, 15, 4);
+                u8g2.setDrawColor(0);
+                u8g2.setFont(u8g2_font_6x10_tf);
+                u8g2.drawStr(14, y + 1, GALLERY_NAMES[i]);
+                u8g2.drawStr(110, y + 1, ">");
+                u8g2.setDrawColor(1);
+            } else {
+                u8g2.setFont(u8g2_font_6x10_tf);
+                u8g2.drawStr(14, y + 1, GALLERY_NAMES[i]);
+            }
+        }
+        return;
+    }
 
-    // Draw the isolated 58x58 flower bloom
-    u8g2.drawXBM(fx, fy, 58, 58, flower_xbm);
+    if (g_galleryIndex == 0) {
+        // Slow, gentle wind motion (to and fro)
+        int sway = (int)roundf(sinf((float)now / 1400.0f) * 3.0f);
+        int fx = 35 + sway;
+        int fy = 1;
+
+        u8g2.drawLine(64, 63, 64 + sway, 55);
+        u8g2.drawLine(64 + sway / 2, 60, 56 + sway / 2, 56);
+        u8g2.drawLine(64 + sway / 2, 61, 72 + sway / 2, 57);
+        u8g2.drawXBM(fx, fy, 58, 58, flower_xbm);
+    } else {
+        // Lo-Fi Study Loop (BoyWithUke)
+        u8g2.drawXBM(0, 0, 128, 64, study_bg_xbm);
+
+        // Drifting cloud inside window
+        int clX = 22 + ((now / 180) % 34);
+        u8g2.drawHLine(clX, 6, 8);
+        u8g2.drawHLine(clX + 2, 5, 4);
+
+        // Sleek glowing "O" mask eye (blinks gently)
+        bool blink = ((now % 4200) < 140);
+        if (blink) {
+            u8g2.drawHLine(64, 27, 6);
+        } else {
+            u8g2.drawCircle(67, 27, 2);
+            u8g2.drawCircle(67, 27, 3);
+        }
+
+        // Connected moving hand + wrist sleeve + pencil writing on notebook
+        int dx = (int)roundf(sinf((float)now / 260.0f) * 3.0f);
+        int dy = (((now / 150) % 2 == 0) ? 0 : -1);
+        int hx = 52 + dx;
+        int hy = 54 + dy;
+
+        // Sleeve bridge from cuff (63,56) to hand
+        u8g2.drawLine(63, 53, hx + 4, hy - 2);
+        u8g2.drawLine(62, 58, hx + 4, hy + 2);
+        // Hand gripping the pencil
+        u8g2.drawDisc(hx, hy, 3);
+        // Pencil held directly inside the hand
+        u8g2.drawLine(hx - 4, hy + 3, hx + 3, hy - 9);
+        u8g2.drawLine(hx - 3, hy + 3, hx + 4, hy - 9);
+
+        // Rising animated steam wisps from mug
+        int stOff1 = (now / 220) % 6;
+        int stOff2 = ((now / 220) + 3) % 6;
+        u8g2.drawPixel(8 + (((now / 300) % 2) == 0 ? 0 : 1), 49 - stOff1);
+        u8g2.drawPixel(9, 47 - stOff1);
+        u8g2.drawPixel(12 - (((now / 320) % 2) == 0 ? 0 : 1), 49 - stOff2);
+        u8g2.drawPixel(11, 47 - stOff2);
+    }
 
     if (g_galleryShowCaption) {
-        u8g2.setDrawColor(0);
-        u8g2.drawRBox(18, 51, 92, 12, 2);
-        u8g2.setDrawColor(1);
-        u8g2.drawRFrame(18, 51, 92, 12, 2);
+        const char* cap = GALLERY_NAMES[g_galleryIndex];
         u8g2.setFont(u8g2_font_4x6_tf);
-        u8g2.drawStr(33, 59, "White Carnation");
+        int cw = u8g2.getStrWidth(cap);
+        int cx = (128 - cw) / 2;
+        u8g2.setDrawColor(0); u8g2.drawRBox(cx - 5, 51, cw + 10, 12, 2);
+        u8g2.setDrawColor(1); u8g2.drawRFrame(cx - 5, 51, cw + 10, 12, 2);
+        u8g2.drawStr(cx, 59, cap);
     }
 }
 
@@ -2428,6 +2541,7 @@ void handleTouchEvents() {
                 if (g_currentApp == APP_FLAPPY)   initFlappy();
                 if (g_currentApp == APP_DINO)     initDino();
                 if (g_currentApp == APP_INVADERS) initInvaders();
+                if (g_currentApp == APP_GALLERY)  { g_galleryInMenu = true; g_galleryShowCaption = false; }
                 if ((g_currentApp == APP_SPOTIFY || g_currentApp == APP_DESK || g_currentApp == APP_WEATHER || g_currentApp == APP_LYRICS) && g_spotifyTaskHandle) {
                     xTaskNotifyGive(g_spotifyTaskHandle);
                 }
@@ -2519,9 +2633,24 @@ void handleTouchEvents() {
                 }
             }
             else if (g_currentApp == APP_GALLERY) {
-                if (taps == 1) {
-                    soundTick();
-                    g_galleryShowCaption = !g_galleryShowCaption;
+                if (g_galleryInMenu) {
+                    if (taps == 1) {
+                        soundTick();
+                        g_galleryIndex = (g_galleryIndex + 1) % GALLERY_COUNT;
+                    } else {
+                        soundSelect();
+                        g_galleryInMenu = false;
+                        g_galleryShowCaption = false;
+                    }
+                } else {
+                    if (taps == 1) {
+                        soundTick();
+                        g_galleryShowCaption = !g_galleryShowCaption;
+                    } else {
+                        soundExit();
+                        g_galleryInMenu = true;
+                        g_galleryShowCaption = false;
+                    }
                 }
             }
             else if (g_currentApp == APP_OWNER) {
@@ -2554,6 +2683,10 @@ void handleTouchEvents() {
                     } else if (g_settingsCursor == 5) {
                         g_lyricsGapAnim = !g_lyricsGapAnim;
                         prefs.putBool("gapAnim", g_lyricsGapAnim);
+                    } else if (g_settingsCursor == 6) {
+                        g_lyricOffsetMs += 250;
+                        if (g_lyricOffsetMs > 1000) g_lyricOffsetMs = -1000;
+                        prefs.putInt("lyricOff", g_lyricOffsetMs);
                     }
                 } else {
                     g_settingsCursor = (g_settingsCursor + 1) % SETTINGS_COUNT;
@@ -2581,6 +2714,7 @@ void setup() {
     g_autoDimIdx      = prefs.getInt("autodim", 0);
     g_autoDimSec      = AUTO_DIM_OPTS[g_autoDimIdx % 3];
     g_lyricsGapAnim   = prefs.getBool("gapAnim", true);
+    g_lyricOffsetMs   = prefs.getInt("lyricOff", 450);
 
     pinMode(PIN_TOUCH, INPUT);
     pinMode(PIN_PIEZO_A, OUTPUT);
